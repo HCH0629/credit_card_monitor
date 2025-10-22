@@ -1,0 +1,130 @@
+version: '3.8'
+
+services:
+  jobmanager:
+    image: myflink:2.1.0
+    ports:
+      - "8081:8081"
+    command: jobmanager
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: jobmanager
+        rest.port: 8081
+        rest.address: 0.0.0.0
+        taskmanager.numberOfTaskSlots: 2
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+        state.savepoints.dir: file:///tmp/flink-savepoints
+        rest.flamegraph.enabled: true
+    volumes:
+      - ./flink-checkpoints:/tmp/flink-checkpoints
+      - ./flink-savepoints:/tmp/flink-savepoints
+      - ./src:/opt/flink/src
+      # ---  新增的 JAR 檔案掛載  ---
+      # 將您本地 ./src 目錄下的 JAR 檔案，逐一掛載到容器的 /opt/flink/lib/ 目錄下
+      # 格式: <本機路徑>:<容器內路徑>
+      - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
+      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
+      - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
+    networks:
+      - flink-network
+
+  taskmanager:
+    image: myflink:2.1.0
+    depends_on:
+      - jobmanager
+    command: taskmanager
+    scale: 2
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+        state.savepoints.dir: file:///tmp/flink-savepoints
+        rest.flamegraph.enabled: true
+    volumes:
+      - ./flink-checkpoints:/tmp/flink-checkpoints
+      - ./flink-savepoints:/tmp/flink-savepoints
+      - ./src:/opt/flink/src
+      - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
+      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
+      - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
+      
+    networks:
+      - flink-network
+
+  # Python 環境容器，用於開發和提交作業
+  python-flink:
+    image: myflink:2.1.0
+    # Keep the container running to allow exec
+    command: ["tail", "-f", "/dev/null"]
+    volumes:
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+      - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
+      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
+      - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
+      
+    depends_on:
+      - jobmanager
+      - taskmanager
+    networks:
+      - flink-network
+    working_dir: /app
+
+  # Kafka (可選，用於真實的資料串流)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - flink-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    hostname: kafka
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+    networks:
+      - flink-network
+
+  mongodb:
+    image: mongo:6.0
+    container_name: flink_mongodb
+    ports:
+      - "27017:27017"
+    networks:
+      - flink-network
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: example
+
+
+networks:
+  flink-network:
+    driver: bridge
+
+volumes:
+  flink-checkpoints:
+  flink-savepoints:

@@ -1,0 +1,4 @@
+scripts
+arch/
+__pycache__
+flink-checkpoints/*

@@ -1,0 +1,149 @@
+# 將你的 Flink 屬性集中管理，兩種角色共用一份
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flink-properties
+  namespace: tpebnkdmipmlt
+data:
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: jobmanager
+    rest.port: 8081
+    rest.address: 0.0.0.0
+    taskmanager.numberOfTaskSlots: 2
+    state.checkpoints.dir: file:///tmp/flink-checkpoints
+    state.savepoints.dir: file:///tmp/flink-savepoints
+    rest.flamegraph.enabled: true
+---
+# 提供給 JobManager 的 ClusterIP Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: jobmanager
+  namespace: tpebnkdmipmlt
+  labels:
+    app: flink-jobmanager
+spec:
+  type: ClusterIP
+  selector:
+    app: flink-jobmanager
+  ports:
+    - name: rest
+      port: 8081
+      targetPort: 8081
+    - name: rpc
+      port: 6123
+      targetPort: 6123
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flink-jobmanager
+  namespace: tpebnkdmipmlt
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flink-jobmanager
+  template:
+    metadata:
+      labels:
+        app: flink-jobmanager
+    spec:
+      containers:
+        - name: jobmanager
+          image: myflink:2.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["jobmanager"]
+          ports:
+            - containerPort: 8081
+              name: rest
+            - containerPort: 6123
+              name: rpc
+          env:
+            - name: FLINK_PROPERTIES
+              valueFrom:
+                configMapKeyRef:
+                  name: flink-properties
+                  key: FLINK_PROPERTIES
+          volumeMounts:
+            - name: mdpsys-pg-pvc
+              mountPath: /app/src
+              subPath: /mdpsys-pg-pvc/instant_engine/src/
+            - name: mdpsys-pg-pvc
+              mountPath: /opt/flink/lib
+              subPath: /mdpsys-pg-pvc/instant_engine/lib/
+      volumes:
+        - name: mdpsys-pg-pvc
+          persistentVolumeClaim:
+            claimName: mdpsys-pg-pvc
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flink-taskmanager
+  namespace: tpebnkdmipmlt
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flink-taskmanager
+  template:
+    metadata:
+      labels:
+        app: flink-taskmanager
+    spec:
+      containers:
+        - name: taskmanager
+          image: myflink:2.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["taskmanager"]
+          env:
+            - name: FLINK_PROPERTIES
+              valueFrom:
+                configMapKeyRef:
+                  name: flink-properties
+                  key: FLINK_PROPERTIES
+          volumeMounts:
+            - name: mdpsys-pg-pvc
+              mountPath: /app/src
+              subPath: /mdpsys-pg-pvc/instant_engine/src/
+            - name: mdpsys-pg-pvc
+              mountPath: /opt/flink/lib
+              subPath: /mdpsys-pg-pvc/instant_engine/lib/
+      volumes:
+        - name: mdpsys-pg-pvc
+          persistentVolumeClaim:
+            claimName: mdpsys-pg-pvc
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: python-flink
+  namespace: tpebnkdmipmlt
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: python-flink
+  template:
+    metadata:
+      labels:
+        app: python-flink
+    spec:
+      containers:
+        - name: python-flink
+          image: myflink:2.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["tail", "-f", "/dev/null"]
+          volumeMounts:
+            - name: mdpsys-pg-pvc
+              mountPath: /app/src
+            - name: mdpsys-pg-pvc
+              mountPath: /opt/flink/lib
+      volumes:
+        - name: mdpsys-pg-pvc
+          persistentVolumeClaim:
+            claimName: mdpsys-pg-pvc
