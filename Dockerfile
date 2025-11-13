@@ -2,7 +2,10 @@
 # FROM flink:1.17.2-scala_2.12-java11
 # FROM apache/flink:1.19-scala_2.12-java17
 FROM apache/flink:2.1.0-scala_2.12-java11
-
+# FROM apache/flink:1.20.3-scala_2.12-java11
+# FROM apache/flink:1.17.2-scala_2.12-java11
+# FROM flink:1.20.3-scala_2.12-java8
+# FROM apache/flink:latest
 # 安裝 Python 環境與 pip 工具
 # 透過 apt-get 更新套件列表，並安裝 python3 和 python3-pip
 RUN apt-get update && \

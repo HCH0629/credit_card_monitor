@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   jobmanager:
-    image: myflink:2.1.0
+    image: myflink:2.1.0.redis
     ports:
       - "8081:8081"
     command: jobmanager
@@ -24,17 +24,17 @@ services:
       # 將您本地 ./src 目錄下的 JAR 檔案，逐一掛載到容器的 /opt/flink/lib/ 目錄下
       # 格式: <本機路徑>:<容器內路徑>
       - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
-      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
+      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-ㄏㄟrocksdb-2.1.0.jar
       - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
     networks:
       - flink-network
 
   taskmanager:
-    image: myflink:2.1.0
+    image: myflink:2.1.0.redis
     depends_on:
       - jobmanager
     command: taskmanager
-    scale: 2
+    scale: 1
     environment:
       - |
         FLINK_PROPERTIES=
@@ -56,7 +56,7 @@ services:
 
   # Python 環境容器，用於開發和提交作業
   python-flink:
-    image: myflink:2.1.0
+    image: myflink:2.1.0.redis
     # Keep the container running to allow exec
     command: ["tail", "-f", "/dev/null"]
     volumes:
@@ -120,6 +120,13 @@ services:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: example
 
+  redis:
+    image: redis:alpine
+    container_name: redis # 容器名稱
+    ports:
+      - "6379:6379"
+    networks:
+      - flink-network
 
 networks:
   flink-network:

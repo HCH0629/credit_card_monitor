@@ -1,0 +1,62 @@
+# --- 階段 1: 基礎環境 ---
+# 使用 Eclipse Temurin 提供的 Alpine + Java 11 JRE 映像檔
+# 這是我們乾淨、最小化的基礎
+FROM eclipse-temurin:11-jre-alpine AS base
+LABEL maintainer="your-name@example.com"
+
+# Flink 版本設定
+ENV FLINK_VERSION=2.1.0
+ENV SCALA_VERSION=2.12
+ENV FLINK_HOME=/opt/flink
+ENV PATH=$FLINK_HOME/bin:$PATH
+
+# Flink 官方下載 URL
+# 您可以檢查 Apache 歸檔來確認
+ARG FLINK_TGZ_URL=https://archive.apache.org/dist/flink/flink-${FLINK_VERSION}/flink-${FLINK_VERSION}-bin-scala_${SCALA_VERSION}.tgz
+
+# 1. 在 Alpine 上安裝 Flink 運作所需的最小依賴
+#    - curl: 用於下載 Flink
+#    - bash: Flink 的啟動腳本 (如 docker-entrypoint.sh) 需要
+#    - tini: 一個最小的 init 系統，是容器最佳實踐，用於正確處理
+#    - shadow: 用於管理用戶和群組 (useradd, groupadd)
+RUN apk add --no-cache curl bash tini shadow
+
+# 2. 建立 Flink 用戶和群組
+#    使用固定的 UID/GID (1000) 是一個好習慣，便於管理權限
+RUN groupadd -r flink -g 1000 && \
+    useradd -r -u 1000 -g flink -d $FLINK_HOME -s /bin/bash flink
+
+# 3. 下載、解壓縮 Flink 並進行清理
+RUN curl -fsSL "$FLINK_TGZ_URL" -o flink.tgz && \
+    # (可選但推薦) 您可以在此處加入 GPG 簽名驗證步驟 \
+    tar -xzf flink.tgz -C /opt && \
+    mv /opt/flink-${FLINK_VERSION} $FLINK_HOME && \
+    # 清理不必要的檔案
+    rm flink.tgz && \
+    rm -rf $FLINK_HOME/log/* $FLINK_HOME/examples $FLINK_HOME/README.txt && \
+    # 建立 Flink 運作所需的 log 和 checkpoints 目錄
+    mkdir -p $FLINK_HOME/log && \
+    mkdir -p /tmp/flink-checkpoints && \
+    # 賦予 Flink 用戶權限
+    chown -R flink:flink $FLINK_HOME && \
+    chown -R flink:flink /tmp/flink-checkpoints
+
+# 4. 切換到非 root 用戶
+USER flink
+WORKDIR $FLINK_HOME
+
+# Flink 預設埠
+EXPOSE 8081
+
+# 5. 設定 Entrypoint
+#    使用 'tini' 來啟動 Flink 的官方腳本
+#    注意：我們需要從官方映像檔中提取 'docker-entrypoint.sh' 
+#    (或者從 Flink 原始碼庫 flink-container/docker/ 目錄下取得)
+#    為了簡單起見，我們假設您已經將 'docker-entrypoint.sh' 
+#    下載到與 Dockerfile 相同的目錄中。
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
+ENTRYPOINT ["/sbin/tini", "--", "/docker-entrypoint.sh"]
+# 預設啟動 jobmanager
+CMD ["jobmanager"]
