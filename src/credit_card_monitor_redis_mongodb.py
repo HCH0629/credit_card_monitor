@@ -15,6 +15,8 @@ from pymongo.errors import ConnectionFailure
 # --- 修改點 1: 匯入新的 DataHelper ---
 from data_helper_redis_mongodb import DataHelper
 
+# 定義 Redis Key 常數 (現在放在業務端)
+REDIS_VIP_KEY = "VIP:LIVE"
 
 # 設定日誌
 logging.basicConfig(level=logging.INFO)
@@ -41,9 +43,9 @@ class CreditCardTransaction:
 
 class DuplicateTransactionDetector(KeyedProcessFunction):
     """
-    使用 Flink 內建 State TTL 來自動管理狀態過期的版本
+    使用 Flink 內建 State TTL 來自動管理狀態過期的版本 -> 目前看不出效果，我還是有使用手動清理
     """
-    def __init__(self, ttl_minutes=1, cleanup_query_entries=1, cleanup_interval_minutes=0.1):
+    def __init__(self, ttl_minutes=2, cleanup_query_entries=10, cleanup_interval_minutes=1):
         """
         初始化重複交易檢測器
         
@@ -84,11 +86,54 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
                    f"狀態已初始化並啟用 TTL (保留時間: {self.ttl_minutes}分鐘, "
                    f"清理間隔: {self.cleanup_interval_minutes}分鐘)")  
              
-        # --- 修改點 3: 初始化並連接 DataHelper ---
+        # --- 初始化並連接 DataHelper ---
         self.data_helper = DataHelper()
         self.data_helper.connect()
 
+    def check_is_vip(self, customer_id):
+        """
+        【業務邏輯】判斷是否為高資產客戶
+        查詢順序：Local Cache -> Redis -> MongoDB (Fallback)
+        """
+        cache_key = f"is_vip:{customer_id}"
         
+        # Level 1: Local Cache
+        cached_result = self.data_helper.get_from_local_cache(cache_key)
+        if cached_result is not None:
+            return cached_result
+
+        redis_client = self.data_helper.get_redis_client()
+        
+        # Level 2: Redis
+        if redis_client:
+            try:
+                is_vip = redis_client.sismember(REDIS_VIP_KEY, customer_id)
+                if is_vip:
+                    self.data_helper.set_local_cache(cache_key, True)
+                    return True
+                else:
+                    # Redis 運作正常但查無資料 => 認定不是 VIP
+                    self.data_helper.set_local_cache(cache_key, False)
+                    return False
+            except Exception as e:
+                logger.warning(f"Redis 查詢異常，準備降級到 MongoDB: {e}")
+        
+        # Level 3: MongoDB (Fallback)
+        if self.mongo_collection:
+            try:
+                doc = self.mongo_collection.find_one(
+                    {"customer_id": customer_id, "is_high_asset": True},
+                    {"_id": 1}
+                )
+                is_vip = (doc is not None)
+                self.data_helper.set_local_cache(cache_key, is_vip)
+                return is_vip
+            except Exception as e:
+                logger.error(f"MongoDB 查詢失敗: {e}")
+
+        return False
+
+
     def process_element(self, value, ctx: 'KeyedProcessFunction.Context'):
         """
         處理每筆交易，需要手動清理過期狀態
@@ -118,7 +163,7 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
 
         # --- 使用 Helper 進行查詢 ---
         # 這裡重複使用 open() 時建立的連線，不會重新連線
-        is_vip = self.data_helper.is_high_asset_customer(current_tx_data['customer_id'])
+        is_vip = self.check_is_vip(current_tx_data['customer_id'])
 
         # --- 修改：結合兩個條件 ---
         if len(recent_transactions) >= 2 and is_vip:
