@@ -2,3 +2,4 @@ scripts
 arch/
 __pycache__
 flink-checkpoints/*
+flink-2.1.0-bin-scala_2.12.tgz

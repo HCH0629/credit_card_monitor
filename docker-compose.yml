@@ -2,20 +2,20 @@ version: '3.8'
 
 services:
   jobmanager:
-    image: myflink:2.1.0.redis
+    image: newflink:1.0.4
     ports:
       - "8081:8081"
     command: jobmanager
     environment:
-      - |
-        FLINK_PROPERTIES=
-        jobmanager.rpc.address: jobmanager
-        rest.port: 8081
-        rest.address: 0.0.0.0
-        taskmanager.numberOfTaskSlots: 2
-        state.checkpoints.dir: file:///tmp/flink-checkpoints
-        state.savepoints.dir: file:///tmp/flink-savepoints
-        rest.flamegraph.enabled: true
+        FLINK_PROPERTIES: |
+            jobmanager.rpc.address: jobmanager
+            rest.address: 0.0.0.0
+            jobmanager.bind-host: 0.0.0.0
+            rest.port: 8081
+            taskmanager.numberOfTaskSlots: 2
+            state.checkpoints.dir: file:///tmp/flink-checkpoints
+            state.savepoints.dir: file:///tmp/flink-savepoints
+            rest.flamegraph.enabled: true
     volumes:
       - ./flink-checkpoints:/tmp/flink-checkpoints
       - ./flink-savepoints:/tmp/flink-savepoints
@@ -24,25 +24,26 @@ services:
       # 將您本地 ./src 目錄下的 JAR 檔案，逐一掛載到容器的 /opt/flink/lib/ 目錄下
       # 格式: <本機路徑>:<容器內路徑>
       - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
-      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-ㄏㄟrocksdb-2.1.0.jar
+      - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
       - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
     networks:
       - flink-network
 
   taskmanager:
-    image: myflink:2.1.0.redis
+    image: newflink:1.0.4
     depends_on:
       - jobmanager
     command: taskmanager
-    scale: 1
+    scale: 2
     environment:
-      - |
-        FLINK_PROPERTIES=
-        jobmanager.rpc.address: jobmanager
-        taskmanager.numberOfTaskSlots: 2
-        state.checkpoints.dir: file:///tmp/flink-checkpoints
-        state.savepoints.dir: file:///tmp/flink-savepoints
-        rest.flamegraph.enabled: true
+        FLINK_PROPERTIES: |
+            jobmanager.rpc.address: jobmanager
+            taskmanager.host: $${HOSTNAME}
+            taskmanager.bind-host: 0.0.0.0
+            taskmanager.numberOfTaskSlots: 2
+            state.checkpoints.dir: file:///tmp/flink-checkpoints
+            state.savepoints.dir: file:///tmp/flink-savepoints
+            rest.flamegraph.enabled: true
     volumes:
       - ./flink-checkpoints:/tmp/flink-checkpoints
       - ./flink-savepoints:/tmp/flink-savepoints
@@ -56,7 +57,7 @@ services:
 
   # Python 環境容器，用於開發和提交作業
   python-flink:
-    image: myflink:2.1.0.redis
+    image: newflink:1.0.4
     # Keep the container running to allow exec
     command: ["tail", "-f", "/dev/null"]
     volumes:
@@ -73,7 +74,7 @@ services:
       - flink-network
     working_dir: /app
 
-  # Kafka (可選，用於真實的資料串流)
+  # Kafka
   zookeeper:
     image: confluentinc/cp-zookeeper:7.4.0
     hostname: zookeeper

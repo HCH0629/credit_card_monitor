@@ -13,7 +13,7 @@ from pyflink.common.time import Time
 from pymongo.errors import ConnectionFailure
 
 # --- 修改點 1: 匯入新的 DataHelper ---
-from data_helper import DataHelper
+from data_helper_redis_mongodb import DataHelper
 
 
 # 設定日誌

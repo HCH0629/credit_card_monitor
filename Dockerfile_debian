@@ -1,0 +1,110 @@
+FROM debian:testing-slim
+
+LABEL maintainer="your-name@example.com"
+
+# Flink 版本設定
+ENV FLINK_VERSION=2.1.0 \
+    SCALA_VERSION=2.12 \
+    FLINK_HOME=/opt/flink \
+    PATH=/opt/flink/bin:$PATH \
+    JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
+    TZ=Asia/Taipei \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# 參考用的下載 URL (如果使用 ADD 本地檔案則不需要)
+ARG FLINK_TGZ_URL=https://archive.apache.org/dist/flink/flink-${FLINK_VERSION}/flink-${FLINK_VERSION}-bin-scala_${SCALA_VERSION}.tgz
+
+# 1. 安裝 Java 11 (修正: 從 Java 21 改為 Java 11)
+#    和編譯 Python 3.10 所需的依賴
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        openjdk-21-jre-headless \
+        ca-certificates \
+        tini \
+        bash \
+        bsdextrautils \
+        gosu \
+        libjemalloc2 \
+        gettext-base \
+        # --- 編譯 Python 3.10.5 所需的工具 ---
+        wget \
+        build-essential \
+        libbz2-dev \
+        libffi-dev \
+        libgdbm-dev \
+        libgdbm-compat-dev \
+        liblzma-dev \
+        libncurses5-dev \
+        libreadline-dev \
+        libsqlite3-dev \
+        libssl-dev \
+        tk-dev \
+        uuid-dev \
+        zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# 2. 從原始碼編譯安裝 Python 3.10.5
+#    修正: 移除 --enable-profiling 避免 gmon.out 問題
+RUN wget https://www.python.org/ftp/python/3.10.5/Python-3.10.5.tgz && \
+    tar -xzf Python-3.10.5.tgz && \
+    cd Python-3.10.5 && \
+    ./configure \
+        --enable-optimizations \
+        --with-lto \
+        --with-threads && \
+    make -j $(nproc) && \
+    make altinstall && \
+    cd .. && \
+    rm -rf Python-3.10.5 Python-3.10.5.tgz
+
+# 3. 建立 Python 3.10 的軟連結並升級 pip
+RUN ln -sf /usr/local/bin/python3.10 /usr/local/bin/python3 && \
+    ln -sf /usr/local/bin/python3.10 /usr/local/bin/python && \
+    ln -sf /usr/local/bin/pip3.10 /usr/local/bin/pip3 && \
+    ln -sf /usr/local/bin/pip3.10 /usr/local/bin/pip && \
+    pip install --upgrade pip setuptools
+
+# 4. 建立 Flink 用戶
+RUN groupadd -r flink -g 1000 && \
+    useradd -r -u 1000 -g flink -d ${FLINK_HOME} -s /bin/bash flink
+
+# 5. 建立自定義目錄並設定權限
+RUN mkdir -p /mdpsys_pg/rule-based \
+             /mdpsys_log \
+             /tmp/flink-checkpoints \
+             /tmp/flink-savepoints \
+             /app && \
+    chown -R flink:flink /mdpsys_pg /mdpsys_log /tmp/flink-checkpoints /tmp/flink-savepoints /app
+
+# 6. 從本地 ADD Flink (確保 flink-2.1.0-bin-scala_2.12.tgz 在同目錄下)
+ADD flink-${FLINK_VERSION}-bin-scala_${SCALA_VERSION}.tgz /opt/
+
+RUN mv /opt/flink-${FLINK_VERSION} ${FLINK_HOME} && \
+    rm -rf ${FLINK_HOME}/examples ${FLINK_HOME}/README.txt && \
+    mkdir -p ${FLINK_HOME}/log && \
+    chown -R flink:flink ${FLINK_HOME}
+
+# 7. 安裝 Python 依賴
+COPY requirements.txt /tmp/
+RUN pip3 install --no-cache-dir --break-system-packages -r /tmp/requirements.txt && \
+    rm /tmp/requirements.txt
+
+# 移除無人維護且有 RCE 漏洞的 Js2Py (您的程式不需要它)
+RUN pip uninstall -y Js2Py
+
+# 8. 從本地複製 Flink 啟動腳本 (確保 docker-entrypoint.sh 在同目錄下)
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
+# 9. 切換到非 root 用戶
+USER flink
+WORKDIR ${FLINK_HOME}
+
+# Flink 預設埠
+EXPOSE 8081 6123 6124 6125
+
+# 10. 設定 Entrypoint
+ENTRYPOINT ["/usr/bin/tini", "--", "/docker-entrypoint.sh"]
+CMD ["jobmanager"]
