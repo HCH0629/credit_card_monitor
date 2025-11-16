@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   jobmanager:
-    image: newflink:1.0.4
+    image: newflink:2.0.0
     ports:
       - "8081:8081"
     command: jobmanager
@@ -26,11 +26,12 @@ services:
       - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
       - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
       - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
+      - ./conf/log4j-console.properties:/opt/flink/conf/log4j-console.properties
     networks:
       - flink-network
 
   taskmanager:
-    image: newflink:1.0.4
+    image: newflink:2.0.0
     depends_on:
       - jobmanager
     command: taskmanager
@@ -44,6 +45,21 @@ services:
             state.checkpoints.dir: file:///tmp/flink-checkpoints
             state.savepoints.dir: file:///tmp/flink-savepoints
             rest.flamegraph.enabled: true
+            taskmanager.memory.process.size: 4096m
+            taskmanager.memory.task.off-heap.size: 512m
+            taskmanager.memory.framework.off-heap.size: 256m
+            taskmanager.memory.network.fraction: 0.2
+            taskmanager.memory.network.min: 128m
+            taskmanager.memory.network.max: 512m
+            taskmanager.memory.jvm-overhead.fraction: 0.1
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 6G   # 確保 Docker 上限 > process.size + 額外開銷
+        reservations:
+          cpus: '2.0'
+          memory: 4G
     volumes:
       - ./flink-checkpoints:/tmp/flink-checkpoints
       - ./flink-savepoints:/tmp/flink-savepoints
@@ -51,13 +67,13 @@ services:
       - ./src/flink-connector-kafka-4.0.0-2.0.jar:/opt/flink/lib/flink-connector-kafka-4.0.0-2.0.jar
       - ./src/flink-statebackend-rocksdb-2.1.0.jar:/opt/flink/lib/flink-statebackend-rocksdb-2.1.0.jar
       - ./src/kafka-clients-3.3.2.jar:/opt/flink/lib/kafka-clients-3.3.2.jar
-      
+      - ./conf/log4j-console.properties:/opt/flink/conf/log4j-console.properties
     networks:
       - flink-network
 
   # Python 環境容器，用於開發和提交作業
   python-flink:
-    image: newflink:1.0.4
+    image: newflink:2.0.0
     # Keep the container running to allow exec
     command: ["tail", "-f", "/dev/null"]
     volumes:
@@ -111,7 +127,7 @@ services:
       - flink-network
 
   mongodb:
-    image: mongo:6.0
+    image: mongo:8.2.1
     container_name: flink_mongodb
     ports:
       - "27017:27017"

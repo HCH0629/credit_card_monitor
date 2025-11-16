@@ -1,44 +1,107 @@
+'''
+(以下情境並非真實需求，皆為個人自己想的題目，目的為設計架構)
+情境：信用卡即時監控
+條件：
+    1. 當同一張卡在同一個地方，1分鐘內交易了兩次且金額相同   -> Event Stream
+    2. 客戶為 VIP，且年齡大於 60                          -> 批次資料 (前一日計算，寫入 MDB 同步到 Redis)
+    會立即觸發告警
+
+資料流：
+    MDB -> Redis (同步一份批次資料，降低 MDB 壓力)
+    即時引擎 -> 讀取 Redis 判斷是否有符合批次資料
+    即時引擎 -> 符合的客戶 寫入到 Kafka or MDB
+'''
 
 import json
 from datetime import datetime
 import logging
 from pyflink.common import WatermarkStrategy, Types, SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.functions import KeyedProcessFunction, RuntimeContext
+from pyflink.datastream.functions import KeyedProcessFunction, RuntimeContext, MapFunction
 from pyflink.datastream.state import ListStateDescriptor, StateTtlConfig, ValueStateDescriptor
 from pyflink.common.typeinfo import Types
 from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
 from pyflink.common.configuration import Configuration
 from pyflink.common.time import Time
-from pymongo.errors import ConnectionFailure
+from pyflink.datastream.connectors.kafka import KafkaSink, KafkaRecordSerializationSchema, DeliveryGuarantee
 
-# --- 修改點 1: 匯入新的 DataHelper ---
+# --- 匯入 DataHelper ---
 from data_helper_redis_mongodb import DataHelper
-
-# 定義 Redis Key 常數 (現在放在業務端)
-REDIS_VIP_KEY = "VIP:LIVE"
 
 # 設定日誌
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-class CreditCardTransaction:
-    def __init__(self, card_id, customer_id, amount, merchant, timestamp):
-        self.card_id = card_id
-        self.customer_id = customer_id
-        self.amount = amount
-        self.merchant = merchant
-        self.timestamp = timestamp
+# class CreditCardTransaction:
+#     def __init__(self, card_id, customer_id, amount, merchant, timestamp):
+#         self.card_id = card_id
+#         self.customer_id = customer_id
+#         self.amount = amount
+#         self.merchant = merchant
+#         self.timestamp = timestamp
     
-    def to_dict(self):
-        return {
-            'card_id': self.card_id,
-            'customer_id': self.customer_id,
-            'amount': self.amount,
-            'merchant': self.merchant,
-            'timestamp': self.timestamp
-        }
+#     def to_dict(self):
+#         return {
+#             'card_id': self.card_id,
+#             'customer_id': self.customer_id,
+#             'amount': self.amount,
+#             'merchant': self.merchant,
+#             'timestamp': self.timestamp
+#         }
 
+
+# 寫入 MDB 的需求
+class MongoSink(MapFunction):
+    """
+    自定義 Sink (實作為 MapFunction)：將告警資料寫入 MongoDB
+    """
+    def __init__(self):
+        self.data_helper = None
+        self.collection = None
+
+    def open(self, runtime_context: RuntimeContext):
+        """
+        初始化：在 TaskManager 啟動時建立連線
+        """
+        self.data_helper = DataHelper()
+        self.data_helper.connect()
+        # 指定要寫入的 Database 和 Collection
+        self.collection = self.data_helper.get_mongo_collection("customer_database", "high_risk_alerts")
+        logger.info("--- [MongoSink] MongoDB 連線已建立 ---")
+
+    def map(self, value):
+        """
+        處理每一筆進來的告警資料 (JSON 字串)
+        """
+        try:
+            # 1. 解析 JSON
+            alert_data = json.loads(value)
+            
+            # 2. 轉換時間格式 (可選)
+            if 'alert_timestamp' in alert_data:
+                try:
+                    alert_data['created_at'] = datetime.strptime(alert_data['alert_timestamp'], '%Y-%m-%d %H:%M:%S')
+                except:
+                    alert_data['created_at'] = datetime.now()
+
+            # 3. 寫入 MongoDB
+            if self.collection is not None:
+                self.collection.insert_one(alert_data)
+                
+        except Exception as e:
+            logger.error(f"寫入 MongoDB 失敗: {e}")
+            
+        # MapFunction 需要有回傳值，我們可以回傳原始值讓這條流繼續，
+        # 或者是回傳 None (如果後面接的是 print，會印出 null)
+        return value
+
+    def close(self):
+        """
+        關閉連線
+        """
+        if self.data_helper:
+            self.data_helper.close()
+            logger.info("--- [MongoSink] 連線已關閉 ---")
 
 
 class DuplicateTransactionDetector(KeyedProcessFunction):
@@ -90,52 +153,48 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
         self.data_helper = DataHelper()
         self.data_helper.connect()
 
-    def check_is_vip(self, customer_id):
+    # --- [修改區塊] 批次業務規則檢查 ---
+    def check_business_rules(self, customer_id, scenario="test1"):
         """
-        【業務邏輯】判斷是否為高資產客戶
-        查詢順序：Local Cache -> Redis -> MongoDB (Fallback)
+        【業務邏輯核心】
+        使用 DataHelper 查詢特徵資料 (Profile)，並執行複合條件檢查：
+        條件：(is_vip == True) AND (age > 50)
         """
-        cache_key = f"is_vip:{customer_id}"
-        
-        # Level 1: Local Cache
-        cached_result = self.data_helper.get_from_local_cache(cache_key)
-        if cached_result is not None:
-            return cached_result
+        # 1. 獲取客戶畫像 (Profile)
+        # 底層會自動處理 Redis 版本切換 (Pointer -> Data Key)
+        profile = self.data_helper.get_customer_profile(customer_id, scenario)
 
-        redis_client = self.data_helper.get_redis_client()
-        
-        # Level 2: Redis
-        if redis_client:
-            try:
-                is_vip = redis_client.sismember(REDIS_VIP_KEY, customer_id)
-                if is_vip:
-                    self.data_helper.set_local_cache(cache_key, True)
-                    return True
-                else:
-                    # Redis 運作正常但查無資料 => 認定不是 VIP
-                    self.data_helper.set_local_cache(cache_key, False)
-                    return False
-            except Exception as e:
-                logger.warning(f"Redis 查詢異常，準備降級到 MongoDB: {e}")
-        
-        # Level 3: MongoDB (Fallback)
-        if self.mongo_collection:
-            try:
-                doc = self.mongo_collection.find_one(
-                    {"customer_id": customer_id, "is_high_asset": True},
-                    {"_id": 1}
+        if not profile:
+            # 不在名單中 (或資料尚未同步)，直接忽略
+            return False
+
+        # 2. 取出特徵值
+        is_vip = profile.get('is_high_asset', False)
+        age = profile.get('age', 0)
+
+        # 3. 進行條件判斷
+        if is_vip:
+            if age > 50:
+                # 條件完全符合：VIP 且 年齡大於 50 -> 觸發告警
+                logger.info(f" [條件符合] 客戶 {customer_id} 是 VIP 且年齡 {age} > 50")
+                return True
+            else:
+                # 部分符合：是 VIP 但年齡太小 -> 僅記錄日誌 (Log)，不觸發告警
+                # 根據您的需求，這類資訊需要被記錄下來
+                logger.warning(
+                    f" [業務紀錄] 客戶 {customer_id} 是 VIP，但年齡 {age} 不足 50 (Scenario: {scenario})"
                 )
-                is_vip = (doc is not None)
-                self.data_helper.set_local_cache(cache_key, is_vip)
-                return is_vip
-            except Exception as e:
-                logger.error(f"MongoDB 查詢失敗: {e}")
-
-        return False
+                return False
+        else:
+            # 如果在名單中但 is_high_asset 為 false
+            return False
+    # --- [修改區塊結束] ---
 
 
+    # --- [修改區塊] Event Stream 處理 ---
     def process_element(self, value, ctx: 'KeyedProcessFunction.Context'):
         """
+        Event Stream 處理
         處理每筆交易，需要手動清理過期狀態
         """
         # 獲取當前處理時間 (使用 Flink 的方式)
@@ -144,7 +203,11 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
         current_tx_data = json.loads(value)
         # 獲取當前交易的事件時間戳 (毫秒)
         current_timestamp_ms = current_tx_data['timestamp']
-        
+
+        latency_ms = processing_time_ms - current_timestamp_ms
+        # 4. [新增] 換算成秒 (保留 3 位小數)
+        latency_seconds = round(latency_ms / 1000.0, 3)
+
         # Flink 會自動只返回未過期的交易
         transactions_from_state = list(self.transaction_list_state.get())
         transactions_from_state.append(value)
@@ -160,40 +223,48 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
                 recent_transactions.append(trans)
 
         self.transaction_list_state.add(value)  # 將當前交易加入狀態
+        
 
-        # --- 使用 Helper 進行查詢 ---
-        # 這裡重複使用 open() 時建立的連線，不會重新連線
-        is_vip = self.check_is_vip(current_tx_data['customer_id'])
+        # --- 結合兩個條件 ---
+        # 邏輯：(短時間內刷兩筆) AND (符合 VIP 且 Age > 50)
+        if len(recent_transactions) >= 2:
+            logger.info(f" [條件符合] 客戶 {current_tx_data['customer_id']} 交易超過 2 次")
+            should_trigger_alert = self.check_business_rules(current_tx_data['customer_id'], scenario="test1")
+            if should_trigger_alert:
+                # 觸發告警的邏輯
+                alert = {
+                    'alert_type': 'DUPLICATE_TRANSACTION_AT_SAME_MERCHANT',
+                    'customer_id': current_tx_data['customer_id'],
+                    'card_id': current_tx_data['card_id'],
+                    'merchant': current_tx_data['merchant'],  # 因為已 key_by，所以 merchant 都相同
+                    'latency_seconds': latency_seconds, # [使用] 直接填入剛剛算好的 latency_ms
+                    'transaction_count': len(recent_transactions),
+                    'time_window': f'時間窗口 1 分鐘 (事件時間)',
+                    'alert_timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    # 將事件時間和處理時間都記錄在告警中
+                    'event_timestamp': datetime.fromtimestamp(current_timestamp_ms / 1000).strftime('%Y-%m-%d %H:%M:%S'),
+                    'processing_timestamp': datetime.fromtimestamp(processing_time_ms / 1000).strftime('%Y-%m-%d %H:%M:%S'),
+                    'transactions': sorted(recent_transactions, key=lambda x: x['timestamp'])
+                }
+                yield json.dumps(alert, ensure_ascii=False)
+            else:
+                logger.info(
+                    f" [條件不符合] 客戶 {current_tx_data['customer_id']} 不符合批次資料 "
+                    f"(處理延遲:{latency_seconds} 秒"
+                )
 
-        # --- 修改：結合兩個條件 ---
-        if len(recent_transactions) >= 2 and is_vip:
-            # 觸發告警的邏輯
-            alert = {
-                'alert_type': 'DUPLICATE_TRANSACTION_AT_SAME_MERCHANT',
-                'customer_id': current_tx_data['customer_id'],
-                'card_id': current_tx_data['card_id'],
-                'merchant': current_tx_data['merchant'],  # 因為已 key_by，所以 merchant 都相同
-                'transaction_count': len(recent_transactions),
-                'time_window': f'時間窗口 1 分鐘 (事件時間)',
-                'alert_timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                # 將事件時間和處理時間都記錄在告警中
-                'event_timestamp': datetime.fromtimestamp(current_timestamp_ms / 1000).strftime('%Y-%m-%d %H:%M:%S'),
-                'processing_timestamp': datetime.fromtimestamp(processing_time_ms / 1000).strftime('%Y-%m-%d %H:%M:%S'),
-                'transactions': sorted(recent_transactions, key=lambda x: x['timestamp'])
-            }
-            yield json.dumps(alert, ensure_ascii=False)
+
+        # 計算新的清理時間 (600 秒後) -> 這邊依據業務單位的時間處理
+        # 例如:業務單位希望 24 小時之內有三筆重複的交易 就設定 24 小時候進行清理
+        # 但是每一筆新的資料進來之後 就會重新計算 時間
+        new_cleanup_time = processing_time_ms + 600000
 
 
-
-        # 計算新的清理時間 (1 秒後)
-        new_cleanup_time = processing_time_ms + 1000
-
-
-        # 在註冊時打印出 Log
-        print(f"⏰ [註冊計時器] Key: {ctx.get_current_key()}, "
+        # 在註冊時 print Log
+        print(f"[註冊計時器] Key: {ctx.get_current_key()}, "
               f"預計觸發時間: {datetime.fromtimestamp(new_cleanup_time / 1000)}")
         # ctx.timer_service().register_processing_time_timer(trigger_time)
-        # 管理“定時自毀裝置”，確保沉睡 Key 能被清理 ---
+        # 管理“定時自毀裝置”，確保沉睡 Key 能被清理
         
         # 獲取之前設定的舊計時器時間
         old_cleanup_time = self.cleanup_timer_state.value()
@@ -207,9 +278,9 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
 
         # 更新狀態，記下我們新設定的計時器時間
         self.cleanup_timer_state.update(new_cleanup_time)
+    # --- [修改區塊結束] ---
 
-
-
+    # 依據 Event 需要保留的時間長度
     def on_timer(self, timestamp, ctx: 'KeyedProcessFunction.OnTimerContext'):
         """
         計時器觸發時清理過期資料
@@ -224,7 +295,8 @@ class DuplicateTransactionDetector(KeyedProcessFunction):
             logger.warning(f"計時器清理失敗: {e}")
         finally:
             yield from ()
-        
+
+# 美化輸出格式而已 不一定需要 
 def alert_sink(alert_json):
     """告警輸出處理"""
     try:
@@ -236,6 +308,7 @@ def alert_sink(alert_json):
         print(f"客戶ID: {alert['customer_id']}")
         print(f"信用卡: {alert['card_id']}")
         print(f"交易次數: {alert['transaction_count']}")
+        print(f"延遲: {alert['latency_seconds']}")
         print(f"時間窗口: {alert['time_window']}")
         print(f"告警時間: {alert['alert_timestamp']}")
         print(f"交易詳情:")
@@ -249,6 +322,7 @@ def alert_sink(alert_json):
     except Exception as e:
         logger.error(f"告警輸出失敗: {e}")
 
+# 依據 Event 的分組方式，以此情境為例，為同一張卡，同一個消費地點 (應該是可以再加上消費金額，但是我為了測試複雜度，所以把消費金額的判斷方式放入到 process_element)
 def select_key_by_card_and_merchant(transaction_json: str):
     """
     鍵選擇器：解析 JSON 並回傳 (card_id, merchant) 的元組作為複合鍵。
@@ -274,7 +348,7 @@ def main():
     config.set_boolean("state.backend.incremental", True)
     
     # 依據需求可以增加數字，如果覺得效能不好，就往上調整，須配合 Kafka 的 Partition 數量
-    env.set_parallelism(2)
+    env.set_parallelism(4)
 
     # 設定 Checkpoint
     env.enable_checkpointing(10000)
@@ -283,7 +357,7 @@ def main():
 
     logger.info("正在設定 Kafka")
     
-    # 1. 建立 KafkaSource
+    # 建立 KafkaSource
     kafka_source = KafkaSource.builder() \
         .set_bootstrap_servers("kafka:29092") \
         .set_topics("credit-card-transactions") \
@@ -304,18 +378,45 @@ def main():
     logger.info("Kafka 設定完成")
 
 
-
     # 按信用卡ID分組並檢測重複交易
     alert_stream = data_stream \
         .key_by(select_key_by_card_and_merchant) \
         .process(DuplicateTransactionDetector(), output_type=Types.STRING())
         # .key_by(lambda transaction: json.loads(transaction)['card_id']) \
-    
+
+
+    # --- 設定 Kafka Sink ---
+    # 定義要寫入的 Topic 名稱，例如 "high-risk-alerts"
+    output_topic = "high-risk-alerts"
+
+    kafka_sink = KafkaSink.builder() \
+        .set_bootstrap_servers("kafka:29092") \
+        .set_record_serializer(
+            KafkaRecordSerializationSchema.builder()
+                .set_topic(output_topic)
+                .set_value_serialization_schema(SimpleStringSchema())
+                .build()
+        ) \
+        .set_delivery_guarantee(DeliveryGuarantee.AT_LEAST_ONCE) \
+        .build()
+
+
     # 輸出告警到控制台
     # alert_stream.print()
-    # 輸出告警
-    alert_stream.map(alert_sink)
+
+    # 輸出告警，美化過後的資料格式
+    # alert_stream.map(alert_sink)
+    # 2. 寫入 Kafka
+    alert_stream.sink_to(kafka_sink)
     
+    
+    # 寫入 Mongodb 給其他版位，call API
+    mongo_stream = alert_stream.map(MongoSink()).name("MongoDB Writer")
+    
+    # 這裡接 print()，它會把 MongoSink 回傳的 value 印到 TaskManager log，
+    # 剛好也可以當作 "MongoDB 寫入成功" 的 Log 紀錄。
+    # mongo_stream.print()
+
     # 執行作業
     logger.info("開始執行信用卡重複刷卡監控系統...")
     env.execute("信用卡重複刷卡監控系統 (KafkaSource)")

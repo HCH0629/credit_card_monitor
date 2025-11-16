@@ -1,0 +1,90 @@
+[{
+  "_id": {
+    "$oid": "690ae3894d24064a75d97d22"
+  },
+  "customer_id": "CUST001",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69188849fc52777cb93c711c"
+  },
+  "customer_id": "CUST002",
+  "is_high_asset": true,
+  "age": 30,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189430fc52777cb93c7128"
+  },
+  "customer_id": "CUST00003",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189439fc52777cb93c7129"
+  },
+  "customer_id": "CUST00004",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189441fc52777cb93c712a"
+  },
+  "customer_id": "CUST00005",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189448fc52777cb93c712b"
+  },
+  "customer_id": "CUST00006",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189450fc52777cb93c712c"
+  },
+  "customer_id": "CUST00007",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "6918945afc52777cb93c712d"
+  },
+  "customer_id": "CUST00008",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "69189462fc52777cb93c712e"
+  },
+  "customer_id": "0000000000000005",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+},
+{
+  "_id": {
+    "$oid": "6918946efc52777cb93c712f"
+  },
+  "customer_id": "0000000000000006",
+  "is_high_asset": true,
+  "age": 60,
+  "scenario": "test1"
+}]

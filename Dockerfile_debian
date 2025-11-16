@@ -1,7 +1,5 @@
 FROM debian:testing-slim
 
-LABEL maintainer="your-name@example.com"
-
 # Flink 版本設定
 ENV FLINK_VERSION=2.1.0 \
     SCALA_VERSION=2.12 \
@@ -15,8 +13,7 @@ ENV FLINK_VERSION=2.1.0 \
 # 參考用的下載 URL (如果使用 ADD 本地檔案則不需要)
 ARG FLINK_TGZ_URL=https://archive.apache.org/dist/flink/flink-${FLINK_VERSION}/flink-${FLINK_VERSION}-bin-scala_${SCALA_VERSION}.tgz
 
-# 1. 安裝 Java 11 (修正: 從 Java 21 改為 Java 11)
-#    和編譯 Python 3.10 所需的依賴
+#   編譯 Python 3.10 所需的依賴
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         openjdk-21-jre-headless \

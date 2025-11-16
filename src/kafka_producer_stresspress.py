@@ -54,7 +54,7 @@ def generate_transaction(customer):
 #                 time.sleep(0.01)
 
 def run_stress_test(producer, topic, rate, duration):
-    customers = [{'customer_id': f'CUST{i:05d}', 'card_id': f'{i:016d}'} for i in range(1, 10)]
+    customers = [{'customer_id': f'CUST{i:05d}', 'card_id': f'{i:016d}'} for i in range(1, 10000)]
     # [
     # {'customer_id': 'CUST08123', 'card_id': '0000000000008123'},
     # {'customer_id': 'CUST00456', 'card_id': '0000000000000456'},

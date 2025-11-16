@@ -66,7 +66,7 @@ class CreditCardDataGenerator:
             )
             
             print(f"已發送交易: {transaction}")
-            time.sleep(random.uniform(1, 2))  # 隨機間隔1-5秒
+            # time.sleep(random.uniform(1, 2))  # 隨機間隔1-5秒
     
     def generate_duplicate_transactions(self, customer_id='CUST001', count=3):
         """產生重複交易資料以觸發告警"""
@@ -75,9 +75,17 @@ class CreditCardDataGenerator:
         customer_data = next(c for c in self.customers if c['customer_id'] == customer_id)
         base_time = int(datetime.now().timestamp())
 
-        transaction = {
+        transaction1 = {
             'card_id': '1234567890123456',  # 使用固定的卡號
             'customer_id': 'CUST001',
+            'amount': round(random.uniform(10, 1000), 2),
+            'merchant': '台北101',
+            'timestamp': int(datetime.now().timestamp() * 1000)  # 使用毫秒時間戳
+        }
+
+        transaction2 = {
+            'card_id': '1234567890123456',  # 使用固定的卡號
+            'customer_id': 'CUST002',
             'amount': round(random.uniform(10, 1000), 2),
             'merchant': '台北101',
             'timestamp': int(datetime.now().timestamp() * 1000)  # 使用毫秒時間戳
@@ -86,17 +94,32 @@ class CreditCardDataGenerator:
         for i in range(count):
             # 在2分鐘內產生多筆交易
             timestamp = base_time + (i * 60 * 1000)  # 每分鐘一筆
-            transaction = transaction.copy()
+            transaction1 = transaction1.copy()
             
             # 發送到 Kafka
             self.producer.send(
                 self.topic,
-                key=transaction['card_id'],
-                value=transaction
+                key=transaction1['card_id'],
+                value=transaction1
             )
             
-            print(f"已發送重複交易: {transaction}")
-            time.sleep(1)
+            print(f"已發送重複交易: {transaction1}")
+            # time.sleep(1)
+
+        for i in range(2):
+            # 在2分鐘內產生多筆交易
+            timestamp = base_time + (i * 60 * 1000)  # 每分鐘一筆
+            transaction2 = transaction2.copy()
+            
+            # 發送到 Kafka
+            self.producer.send(
+                self.topic,
+                key=transaction2['card_id'],
+                value=transaction2
+            )
+            
+            print(f"已發送重複交易: {transaction2}")
+            # time.sleep(1)
     
     def run_demo(self):
         """執行示範程式"""
@@ -106,14 +129,14 @@ class CreditCardDataGenerator:
         self.generate_normal_transactions(5)
         
         # 等待一下
-        time.sleep(5)
+        # time.sleep(5)
         
         # 產生重複交易觸發告警
         self.generate_duplicate_transactions('CUST001', 3)
         
         # 繼續產生正常交易
-        time.sleep(5)
-        self.generate_normal_transactions(5)
+        # time.sleep(5)
+        # self.generate_normal_transactions(5)
         
         print("資料產生完成!")
         self.producer.close()
